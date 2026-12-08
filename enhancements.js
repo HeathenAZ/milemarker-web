@@ -142,7 +142,8 @@ function syncTripSchedules(force=false){
 function liveSchedules(){return (state.tripSchedules||[]).filter(s=>s&&!s.deleted)}
 function startsOn(s,day){if(s.enabled===false||s.deleted)return false;if(s.recurrence==="once")return s.date===day;let dow=new Date(day+"T12:00:00").getDay()+1;return s.recurrence==="daily"||(s.days||[]).map(Number).includes(dow)}
 function laterBlockSameDay(s){if(s.recurrence!=="once"||s.enabled===false)return false;let day=s.date;return liveSchedules().some(o=>o!==s&&o.id!==s.id&&startsOn(o,day)&&(o.startTime<s.startTime||(o.startTime===s.startTime&&String(o.id)<String(s.id))))}
-function nativeSchedules(){return liveSchedules().filter(s=>s.enabled!==false&&!laterBlockSameDay(s))}
+function autoStartOn(){return state.settings?.autoStart!==false}
+function nativeSchedules(){if(!autoStartOn())return[];return liveSchedules().filter(s=>s.enabled!==false&&!laterBlockSameDay(s))}
 function pruneSchedules(){
   let today=localDayKey(Date.now()),monthAgo=Date.now()-30*86400000,changed=false;
   (state.tripSchedules||[]).forEach(s=>{if(!s.deleted&&s.recurrence==="once"&&(s.date||"")<today&&(s.blockDate||s.date||"")<today){s.deleted=true;s.enabled=false;s.updatedAt=Date.now();changed=true}});
@@ -168,7 +169,7 @@ function renderPhoneReadiness(){
   let fmt=t=>new Date(t).toLocaleString("en-US",{weekday:"short",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
   let next=Object.values(d.nextStarts||{}).sort((a,b)=>a.at-b.at)[0];
   let ready=d.backgroundLocation&&d.notifications&&d.batteryUnrestricted;
-  box.innerHTML='<div class="cardhead"><div><p class=eyebrow>PHONE READINESS</p><h2>'+(ready?'Ready to start trips automatically':'Automatic starts are blocked')+'</h2></div><button class="secondary" data-ready="test">Test in 2 min</button></div>'+
+  box.innerHTML='<div class="cardhead"><div><p class=eyebrow>PHONE READINESS</p><h2>'+(!autoStartOn()?'Automatic starts are turned off in Settings':ready?'Ready to start trips automatically':'Automatic starts are blocked')+'</h2></div><button class="secondary" data-ready="test">Test in 2 min</button></div>'+
     row(d.backgroundLocation,'Location: Allow all the time','Fix','location')+
     row(d.notifications,'Notifications allowed','Fix','notifications')+
     row(d.batteryUnrestricted,'Battery: Unrestricted (not optimized)','Fix','battery')+
@@ -183,10 +184,24 @@ document.addEventListener("click",e=>{let b=e.target.closest("[data-ready]");if(
   if(a==="test"){N?.testScheduledStart?.();toast("Test armed: a trip should start by itself in about 2 minutes. Lock the phone and wait.");setTimeout(renderPhoneReadiness,800)}});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)setTimeout(renderPhoneReadiness,500)});
 document.head.insertAdjacentHTML("beforeend",'<style>.ready-row{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}</style>');
+function installAutoStartSwitch(){
+  if($("#autoStartCard"))return;let grid=$("#settings .settings");if(!grid)return;
+  let card=document.createElement("article");card.className="card";card.id="autoStartCard";
+  card.innerHTML='<h2>Automatic trip starts</h2><p class="muted">When on, trips start by themselves at the times on the Schedule tab. Turning this off pauses every schedule without deleting any of them.</p><label class="auto-switch"><input type="checkbox" id="autoStartToggle"> <span id="autoStartLabel">On</span></label>';
+  grid.insertBefore(card,grid.children[1]||null);
+  $("#autoStartToggle").onchange=e=>{state.settings.autoStart=e.target.checked;save();syncTripSchedules(true);toast(e.target.checked?"Automatic trip starts are on":"Automatic trip starts are off. Your schedules are saved")};
+  let banner=document.createElement("div");banner.id="autoStartOff";banner.className="card schedule-note hide";banner.style.marginBottom="14px";
+  banner.innerHTML='<strong>Automatic starts are turned off.</strong> Your schedules are saved but will not start trips. <button class="link" id="autoStartOn">Turn on</button>';
+  let toolbar=$("#schedules .toolbar");if(toolbar)toolbar.after(banner);
+  $("#autoStartOn").onclick=()=>{state.settings.autoStart=true;save();syncTripSchedules(true);toast("Automatic trip starts are on")};
+  document.head.insertAdjacentHTML("beforeend",'<style>.auto-switch{display:flex!important;align-items:center;gap:10px;font-size:15px!important;color:var(--ink)!important}.auto-switch input{width:22px!important;height:22px}</style>');
+}
+function renderAutoStartSwitch(){let on=autoStartOn(),t=$("#autoStartToggle");if(t)t.checked=on;let l=$("#autoStartLabel");if(l)l.textContent=on?"On":"Off";$("#autoStartOff")?.classList.toggle("hide",on)}
 installTripSchedules();
+installAutoStartSwitch();
 setTimeout(pruneSchedules,2000);setInterval(pruneSchedules,3600000);
 const scheduleRender=render;
-render=function(){scheduleRender();renderTripSchedules();syncTripSchedules();try{renderPhoneReadiness()}catch(e){console.error(e)}};
+render=function(){scheduleRender();renderTripSchedules();syncTripSchedules();try{renderAutoStartSwitch()}catch(e){console.error(e)}try{renderPhoneReadiness()}catch(e){console.error(e)}};
 renderTripSchedules();
 })();
 
