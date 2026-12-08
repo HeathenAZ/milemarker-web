@@ -142,7 +142,11 @@ function syncTripSchedules(force=false){
 function liveSchedules(){return (state.tripSchedules||[]).filter(s=>s&&!s.deleted)}
 function startsOn(s,day){if(s.enabled===false||s.deleted)return false;if(s.recurrence==="once")return s.date===day;let dow=new Date(day+"T12:00:00").getDay()+1;return s.recurrence==="daily"||(s.days||[]).map(Number).includes(dow)}
 function laterBlockSameDay(s){if(s.recurrence!=="once"||s.enabled===false)return false;let day=s.date;return liveSchedules().some(o=>o!==s&&o.id!==s.id&&startsOn(o,day)&&(o.startTime<s.startTime||(o.startTime===s.startTime&&String(o.id)<String(s.id))))}
-function autoStartOn(){return state.settings?.autoStart!==false}
+function startMode(){let m=state.settings?.startMode;if(m==="off"||m==="scheduled"||m==="driving")return m;return state.settings?.autoStart===false?"off":"scheduled"}
+function autoStartOn(){return startMode()==="scheduled"}
+let driveHash="";
+function syncDriveDetection(force=false){let N=window.MileMarkerNative;if(!native()||typeof N.setDriveDetection!=="function")return;let on=startMode()==="driving",h=[on,state.settings.defaultPurpose,state.selectedVehicleId].join("|");if(!force&&h===driveHash)return;driveHash=h;try{N.setDriveDetection(on,state.settings.defaultPurpose||"Business",String(state.selectedVehicleId||""))}catch(e){console.error(e)}}
+function setStartMode(m){state.settings.startMode=m;state.settings.autoStart=m==="scheduled";save();syncTripSchedules(true);syncDriveDetection(true);toast(m==="off"?"Automatic trip starts are off. Your schedules are saved":m==="driving"?"Trips will start when you start driving":"Trips will start at your scheduled times")}
 function nativeSchedules(){if(!autoStartOn())return[];return liveSchedules().filter(s=>s.enabled!==false&&!laterBlockSameDay(s))}
 function pruneSchedules(){
   let today=localDayKey(Date.now()),monthAgo=Date.now()-30*86400000,changed=false;
@@ -168,13 +172,13 @@ function renderPhoneReadiness(){
   let row=(ok,label,fix,action)=>'<div class="ready-row"><span class="mtag '+(ok?'':'overdue')+'">'+(ok?'OK':'Fix')+'</span><span>'+label+'</span>'+(ok?'':'<button class="route-button" data-ready="'+action+'">'+fix+'</button>')+'</div>';
   let fmt=t=>new Date(t).toLocaleString("en-US",{weekday:"short",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
   let next=Object.values(d.nextStarts||{}).sort((a,b)=>a.at-b.at)[0];
-  let ready=d.backgroundLocation&&d.notifications&&d.batteryUnrestricted;
-  box.innerHTML='<div class="cardhead"><div><p class=eyebrow>PHONE READINESS</p><h2>'+(!autoStartOn()?'Automatic starts are turned off in Settings':ready?'Ready to start trips automatically':'Automatic starts are blocked')+'</h2></div><button class="secondary" data-ready="test">Test in 2 min</button></div>'+
+  let mode=startMode(),ready=d.backgroundLocation&&d.notifications&&d.batteryUnrestricted&&(mode!=="driving"||d.activityRecognition!==false);
+  box.innerHTML='<div class="cardhead"><div><p class=eyebrow>PHONE READINESS</p><h2>'+(mode==="off"?'Automatic starts are turned off in Settings':!ready?'Automatic starts are blocked':mode==="driving"?'Ready: trips start when you drive':'Ready to start trips automatically')+'</h2></div><button class="secondary" data-ready="test">Test in 2 min</button></div>'+
     row(d.backgroundLocation,'Location: Allow all the time','Fix','location')+
-    row(d.notifications,'Notifications allowed','Fix','notifications')+
+    (mode==="driving"?row(d.activityRecognition!==false,'Physical activity allowed (Permissions)','Fix','location'):'')+row(d.notifications,'Notifications allowed','Fix','notifications')+
     row(d.batteryUnrestricted,'Battery: Unrestricted (not optimized)','Fix','battery')+
     row(d.exactAlarms!==false,'Exact alarms allowed','Fix','location')+
-    '<p class=muted style="margin-top:12px">'+(next?'Next automatic start: <strong>'+esc(next.label||"Scheduled trip")+' · '+fmt(next.at)+'</strong>':'No automatic start is armed on this phone yet.')+'</p>'+
+    '<p class=muted style="margin-top:12px">'+(mode==="driving"?'Watching for driving'+(d.driveDetection?'':' (open the app once to finish turning it on)')+'.':mode==="off"?'No automatic starts.':next?'Next automatic start: <strong>'+esc(next.label||"Scheduled trip")+' · '+fmt(next.at)+'</strong>':'No automatic start is armed on this phone yet.')+'</p>'+
     '<details style="margin-top:8px"><summary class=muted>Recent activity</summary>'+((d.log||[]).slice(0,12).map(l=>'<p class=muted style="margin:4px 0">'+fmt(l.at)+' — '+esc(l.msg)+'</p>').join("")||'<p class=muted>Nothing yet.</p>')+'</details>';
 }
 document.addEventListener("click",e=>{let b=e.target.closest("[data-ready]");if(!b)return;let N=window.MileMarkerNative,a=b.dataset.ready;
@@ -184,24 +188,26 @@ document.addEventListener("click",e=>{let b=e.target.closest("[data-ready]");if(
   if(a==="test"){N?.testScheduledStart?.();toast("Test armed: a trip should start by itself in about 2 minutes. Lock the phone and wait.");setTimeout(renderPhoneReadiness,800)}});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)setTimeout(renderPhoneReadiness,500)});
 document.head.insertAdjacentHTML("beforeend",'<style>.ready-row{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}</style>');
+const MODE_TEXT={off:"Off: trips only start when you tap Start trip. Your schedules stay saved.",scheduled:"Scheduled times: trips start by themselves at the times on the Schedule tab.",driving:"When I start driving: the phone notices you are driving and starts a trip by itself. Schedules are paused but stay saved."};
 function installAutoStartSwitch(){
   if($("#autoStartCard"))return;let grid=$("#settings .settings");if(!grid)return;
   let card=document.createElement("article");card.className="card";card.id="autoStartCard";
-  card.innerHTML='<h2>Automatic trip starts</h2><p class="muted">When on, trips start by themselves at the times on the Schedule tab. Turning this off pauses every schedule without deleting any of them.</p><label class="auto-switch"><input type="checkbox" id="autoStartToggle"> <span id="autoStartLabel">On</span></label>';
+  card.innerHTML='<h2>Automatic trip starts</h2><p class="muted">Choose one.</p><div class="mode-picker"><button data-mode="off">Off</button><button data-mode="scheduled">Scheduled times</button><button data-mode="driving">When I start driving</button></div><p id="modeText" class="mode-text"></p>';
   grid.insertBefore(card,grid.children[1]||null);
-  $("#autoStartToggle").onchange=e=>{state.settings.autoStart=e.target.checked;save();syncTripSchedules(true);toast(e.target.checked?"Automatic trip starts are on":"Automatic trip starts are off. Your schedules are saved")};
+  card.onclick=e=>{let b=e.target.closest("[data-mode]");if(b&&b.dataset.mode!==startMode())setStartMode(b.dataset.mode)};
   let banner=document.createElement("div");banner.id="autoStartOff";banner.className="card schedule-note hide";banner.style.marginBottom="14px";
-  banner.innerHTML='<strong>Automatic starts are turned off.</strong> Your schedules are saved but will not start trips. <button class="link" id="autoStartOn">Turn on</button>';
+  banner.innerHTML='<strong id="autoStartOffTitle"></strong> <span id="autoStartOffText"></span> <button class="link" id="autoStartOn">Use scheduled times</button>';
   let toolbar=$("#schedules .toolbar");if(toolbar)toolbar.after(banner);
-  $("#autoStartOn").onclick=()=>{state.settings.autoStart=true;save();syncTripSchedules(true);toast("Automatic trip starts are on")};
-  document.head.insertAdjacentHTML("beforeend",'<style>.auto-switch{display:flex!important;align-items:center;gap:10px;font-size:15px!important;color:var(--ink)!important}.auto-switch input{width:22px!important;height:22px}</style>');
+  $("#autoStartOn").onclick=()=>setStartMode("scheduled");
+  document.head.insertAdjacentHTML("beforeend",'<style>.mode-picker{display:grid;gap:8px}.mode-picker button{text-align:left;padding:13px 15px;border-radius:12px;border:2px solid var(--line);background:var(--card);color:var(--ink);font-weight:800}.mode-picker button.on{border-color:var(--blue);background:#eaf1ff;color:var(--blue)}.dark .mode-picker button.on{background:#142d4c;color:#9cc0ff}.mode-picker button.on:before{content:"\\2713  "}.mode-text{margin:12px 0 0;font-size:14px;color:var(--ink)}</style>');
 }
-function renderAutoStartSwitch(){let on=autoStartOn(),t=$("#autoStartToggle");if(t)t.checked=on;let l=$("#autoStartLabel");if(l)l.textContent=on?"On":"Off";$("#autoStartOff")?.classList.toggle("hide",on)}
+function renderAutoStartSwitch(){let m=startMode();$$("#autoStartCard [data-mode]").forEach(b=>b.classList.toggle("on",b.dataset.mode===m));let t=$("#modeText");if(t)t.textContent=MODE_TEXT[m];
+  let banner=$("#autoStartOff");if(banner){banner.classList.toggle("hide",m==="scheduled");$("#autoStartOffTitle").textContent=m==="driving"?"Trips start when you start driving.":"Automatic starts are off.";$("#autoStartOffText").textContent="Your schedules are saved but will not start trips."}}
 installTripSchedules();
 installAutoStartSwitch();
 setTimeout(pruneSchedules,2000);setInterval(pruneSchedules,3600000);
 const scheduleRender=render;
-render=function(){scheduleRender();renderTripSchedules();syncTripSchedules();try{renderAutoStartSwitch()}catch(e){console.error(e)}try{renderPhoneReadiness()}catch(e){console.error(e)}};
+render=function(){scheduleRender();renderTripSchedules();syncTripSchedules();syncDriveDetection();try{renderAutoStartSwitch()}catch(e){console.error(e)}try{renderPhoneReadiness()}catch(e){console.error(e)}};
 renderTripSchedules();
 })();
 
